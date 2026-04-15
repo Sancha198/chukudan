@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>出库单数据解析工具</title>
+    <!-- 引入SheetJS库（解析Excel/CSV） -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <!-- 引入Tailwind CSS（快速样式） -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        #drop-area {
+            border: 2px dashed #ccc;
+            border-radius: 8px;
+            padding: 40px 20px;
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+        #drop-area.highlight {
+            border-color: #2563eb;
+            background-color: #eff6ff;
+        }
+        .result-table {
+            min-width: 700px;
+            margin-top: 20px;
+            border-collapse: collapse;
+        }
+        .result-table th, .result-table td {
+            border: 1px solid #ddd;
+            padding: 8px 12px;
+            text-align: left;
+        }
+        .result-table th {
+            background-color: #f1f5f9;
+        }
+        .btn-group {
+            margin-bottom: 10px;
+            display: flex;
+            gap: 10px;
+        }
+        .copy-btn {
+            background-color: #16a34a;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .copy-btn:hover {
+            background-color: #15803d;
+        }
+        .clear-btn {
+            background-color: #dc2626;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .clear-btn:hover {
+            background-color: #b91c1c;
+        }
+        .copy-success, .clear-success {
+            color: #16a34a;
+            margin-left: 10px;
+            display: none;
+        }
+        .clear-success {
+            color: #dc2626;
+        }
+    </style>
+</head>
+<body class="container mx-auto px-4 py-8">
+    <h1 class="text-2xl font-bold mb-6">出库单数据解析工具</h1>
+
+    <!-- 上传区域 -->
+    <div id="drop-area" class="mb-8">
+        <p class="text-lg mb-2">拖放Excel/CSV文件到此处，或</p>
+        <label class="inline-block bg-blue-600 text-white px-4 py-2 rounded cursor-pointer">
+            选择文件
+            <input type="file" id="file-input" accept=".xlsx,.xls,.csv" class="hidden">
+        </label>
+        <p class="mt-2 text-sm text-gray-500">支持格式：.xlsx .xls .csv</p>
+    </div>
+
+    <!-- 解析结果展示 -->
+    <div id="result-container" class="hidden">
+        <h2 class="text-xl font-semibold mb-4">解析结果（相同规格已汇总，重量单位：吨）</h2>
+        <!-- 按钮组：复制+清除 -->
+        <div class="btn-group">
+            <button id="copy-btn" class="copy-btn">复制全部数据</button>
+            <span id="copy-success" class="copy-success">复制成功！</span>
+            <button id="clear-btn" class="clear-btn">清除数据</button>
+            <span id="clear-success" class="clear-success">已清空数据！</span>
+        </div>
+        <table class="result-table">
+            <thead>
+                <tr>
+                    <th>出库时间</th>
+                    <th>出库合同号</th>
+                    <th>单位</th>
+                    <th>产品名称</th>
+                    <th>规格</th>
+                    <th>重量（吨）</th>
+                </tr>
+            </thead>
+            <tbody id="result-body"></tbody>
+        </table>
+    </div>
+
+    <script>
+        // 核心变量
+        const dropArea = document.getElementById('drop-area');
+        const fileInput = document.getElementById('file-input');
+        const resultContainer = document.getElementById('result-container');
+        const resultBody = document.getElementById('result-body');
+        const copyBtn = document.getElementById('copy-btn');
+        const clearBtn = document.getElementById('clear-btn');
+        const copySuccess = document.getElementById('copy-success');
+        const clearSuccess = document.getElementById('clear-success');
+        let parsedData = []; // 存储解析后的原始数据，用于复制
+
+        // 事件监听
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropArea.addEventListener(eventName, preventDefaults, false);
+        });
+        dropArea.addEventListener('drop', handleDrop, false);
+        fileInput.addEventListener('change', handleFileSelect, false);
+        copyBtn.addEventListener('click', copyData);
+        clearBtn.addEventListener('click', clearData);
+
+        // 阻止默认拖放行为
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        // 拖放样式切换
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropArea.classList.add('highlight');
+        });
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropArea.classList.remove('highlight');
+        });
+
+        // 处理拖放文件
+        function handleDrop(e) {
+            const dt = e.dataTransfer;
+            const files = dt.files;
+            if (files.length) handleFiles(files);
+        }
+
+        // 处理选择文件
+        function handleFileSelect(e) {
+            const files = e.target.files;
+            if (files.length) handleFiles(files);
+        }
+
+        // 核心解析逻辑
+        async function handleFiles(files) {
+            const file = files[0];
+            if (!file) return;
+
+            // 读取并解析文件
+            const data = await readFile(file);
+            const workbook = XLSX.read(data, { type: 'array' });
+            const firstSheetName = workbook.SheetNames[0];
+            const worksheet = workbook.Sheets[firstSheetName];
+            const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, raw: false });
+            
+            // 解析数据并存储（供复制/渲染）
+            parsedData = parseWorksheet(jsonData);
+            renderResult(parsedData);
+        }
+
+        // 读取文件为ArrayBuffer
+        function readFile(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = e => resolve(e.target.result);
+                reader.onerror = e => reject(e);
+                reader.readAsArrayBuffer(file);
+            });
+        }
+
+        // 解析工作表（重量转吨，无客户名称）
+        function parseWorksheet(jsonData) {
+            let outDate = new Date().toLocaleDateString().replace(/\//g, '-');
+            let outCode = '';
+            const productData = [];
+            const summaryMap = new Map();
+
+            // 提取头部信息+产品数据
+            for (let row = 0; row < jsonData.length; row++) {
+                const rowData = jsonData[row];
+                if (!rowData || rowData.length === 0) continue;
+                const rowStr = rowData.join('').toLowerCase();
+
+                // 出库编码
+                if (rowStr.includes('出库编码')) {
+                    outCode = rowData.find(cell => cell && cell.toString().includes('OY-')) || '';
+                    outCode = outCode.trim();
+                }
+
+                // 发货日期
+                if (rowStr.includes('发货日期')) {
+                    const dateCell = rowData.find(cell => cell && /\d{4}[-\/]\d{1,2}[-\/]\d{1,2}/.test(cell));
+                    if (dateCell) outDate = new Date(dateCell).toLocaleDateString().replace(/\//g, '-');
+                }
+
+                // 产品数据区域
+                if (rowStr.includes('牌号') && rowStr.includes('产品规格、型号') && rowStr.includes('净重单条')) {
+                    const brandCol = rowData.findIndex(cell => cell && cell.toString().includes('牌号'));
+                    const specCol = rowData.findIndex(cell => cell && cell.toString().includes('产品规格、型号'));
+                    const weightCol = rowData.findIndex(cell => cell && cell.toString().includes('净重单条'));
+
+                    // 遍历产品行
+                    for (let r = row + 1; r < jsonData.length; r++) {
+                        const productRow = jsonData[r];
+                        if (!productRow || productRow.length === 0) continue;
+                        if (productRow.some(cell => cell && cell.toString().includes('合计'))) break;
+
+                        // 提取并转换单位（kg→吨）
+                        const brand = (productRow[brandCol] || '').trim();
+                        const spec = (productRow[specCol] || '').trim();
+                        const weightKg = parseFloat(productRow[weightCol] || 0);
+                        const weightTon = weightKg / 1000;
+
+                        if (!spec || isNaN(weightTon)) continue;
+                        productData.push({ brand, spec, weightTon });
+
+                        // 汇总相同规格重量
+                        summaryMap.set(spec, (summaryMap.get(spec) || 0) + weightTon);
+                    }
+                    break;
+                }
+            }
+
+            // 格式化结果
+            const finalResult = [];
+            summaryMap.forEach((totalWeight, spec) => {
+                const brand = productData.find(item => item.spec === spec)?.brand || '';
+                finalResult.push({
+                    outDate: outDate.replace(/-/g, '/'),
+                    outCode: outCode,
+                    unit: '0',
+                    productName: brand,
+                    spec: spec,
+                    weight: totalWeight.toFixed(4)
+                });
+            });
+            return finalResult;
+        }
+
+        // 渲染解析结果
+        function renderResult(result) {
+            resultContainer.classList.remove('hidden');
+            resultBody.innerHTML = '';
+
+            if (result.length === 0) {
+                const tr = document.createElement('tr');
+                tr.innerHTML = '<td colspan="6" class="text-center text-gray-500">未解析到有效数据</td>';
+                resultBody.appendChild(tr);
+                return;
+            }
+
+            result.forEach(item => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${item.outDate}</td>
+                    <td>${item.outCode}</td>
+                    <td>${item.unit}</td>
+                    <td>${item.productName}</td>
+                    <td>${item.spec}</td>
+                    <td>${item.weight}</td>
+                `;
+                resultBody.appendChild(tr);
+            });
+        }
+
+        // 复制数据（无表头，仅纯数据）
+        function copyData() {
+            if (parsedData.length === 0) {
+                alert('暂无可复制的数据！');
+                return;
+            }
+
+            // 仅拼接数据行，无表头
+            let copyText = '';
+            parsedData.forEach(item => {
+                // 制表符分隔，粘贴到Excel/表格更友好
+                copyText += `${item.outDate}\t${item.outCode}\t${item.unit}\t${item.productName}\t${item.spec}\t${item.weight}\n`;
+            });
+
+            // 复制到剪贴板
+            navigator.clipboard.writeText(copyText).then(() => {
+                copySuccess.style.display = 'inline';
+                setTimeout(() => copySuccess.style.display = 'none', 2000);
+            }).catch(err => {
+                alert('复制失败：' + err);
+            });
+        }
+
+        // 清除数据（一键清空）
+        function clearData() {
+            // 清空存储的解析数据
+            parsedData = [];
+            // 清空表格内容
+            resultBody.innerHTML = '';
+            // 显示清空提示
+            clearSuccess.style.display = 'inline';
+            setTimeout(() => clearSuccess.style.display = 'none', 2000);
+            // 可选：隐藏结果容器（如需完全隐藏，取消下面注释）
+            // resultContainer.classList.add('hidden');
+        }
+    </script>
+</body>
+</html>
